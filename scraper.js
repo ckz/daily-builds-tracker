@@ -81,39 +81,68 @@ async function scrapeProductHunt() {
   console.log('🔍 Scraping Product Hunt...');
   const ideas = [];
 
+  const phToken = process.env.PH_API_TOKEN;
+  if (!phToken) {
+    console.log('  ⚠️  No PH_API_TOKEN set, skipping Product Hunt');
+    return ideas;
+  }
+
   try {
-    const res = await axios.get('https://www.producthunt.com', {
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; DailyBuildsTracker/1.0)' }
-    });
+    const query = `
+      query {
+        posts(order: RANKING, first: 20) {
+          edges {
+            node {
+              name
+              tagline
+              description
+              url
+              votesCount
+              website
+              topics {
+                edges {
+                  node {
+                    name
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    `;
 
-    const $ = cheerio.load(res.data);
+    const res = await axios.post('https://api.producthunt.com/v2/api/graphql', 
+      { query },
+      {
+        headers: {
+          'Authorization': `Bearer ${phToken}`,
+          'Content-Type': 'application/json'
+        }
+      }
+    );
 
-    $('[data-test="post-name"], h3').each((i, el) => {
-      if (i >= 20) return false;
+    const posts = res.data?.data?.posts?.edges || [];
 
-      const title = $(el).text().trim();
-      if (!title || title.length < 5) return;
-
-      const link = $(el).closest('a').attr('href');
-      const description = $(el).parent().find('p, [data-test="tagline"]').first().text().trim() || title;
-
-      const complexity = estimateComplexity(title + ' ' + description);
+    for (const { node: post } of posts) {
+      const text = `${post.name} ${post.tagline || ''} ${post.description || ''}`;
+      const complexity = estimateComplexity(text);
       const buildTime = complexityToBuildTime(complexity);
 
       if (buildTime >= 4 && buildTime <= 12) {
         ideas.push({
-          title: title.substring(0, 200),
+          title: post.name,
           source: 'producthunt',
-          source_url: link ? `https://www.producthunt.com${link}` : 'https://www.producthunt.com',
-          description: description.substring(0, 500),
+          source_url: post.url || 'https://www.producthunt.com',
+          description: (post.tagline || post.description || post.name).substring(0, 500),
           complexity_score: complexity,
           build_time_estimate: buildTime,
-          category: categorize(title + ' ' + description)
+          category: categorize(text)
         });
       }
-    });
+    }
   } catch (error) {
-    console.error('❌ PH scraping error:', error.message);
+    console.error('❌ PH API error:', error.response?.data?.message || error.message);
   }
 
   console.log(`  Found ${ideas.length} buildable ideas from PH`);
